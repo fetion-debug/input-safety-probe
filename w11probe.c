@@ -85,8 +85,8 @@ static volatile LONG epoch,taken,gate=1,swallowed,seen_own,seen_foreign,fl_own,f
 static void CALLBACK we(HWINEVENTHOOK h,DWORD e,HWND w,LONG o,LONG c,DWORD t,DWORD m){if(w!=HW(S->main_))InterlockedIncrement(&fgev);}
 typedef struct{DWORD tag;int own,sw;LONGLONG in,out;}HL;static volatile LONG hold=0;static HL hl[600];static volatile LONG hn;
 static int judge(ULONG_PTR ex,DWORD flags,DWORD inj){LONGLONG t=now();InterlockedIncrement(&seen_any);int r=0;
-  if(ISOWN(ex)){InterlockedIncrement(&seen_own);if(flags&inj)InterlockedIncrement(&fl_own);if(!CLS(ex)&&gate&&EP(ex)!=(DWORD)(epoch&0x7F)){InterlockedIncrement(&swallowed);r=1;}}
-  else{InterlockedIncrement(&seen_foreign);if(flags&inj)InterlockedIncrement(&fl_foreign);InterlockedIncrement(&epoch);if(hold&&!taken)spin_us(hold);taken=1;}
+  if(ISOWN(ex)){InterlockedIncrement(&seen_own);if(flags&inj)InterlockedIncrement(&fl_own);if(!CLS(ex)&&gate&&(taken||EP(ex)!=(DWORD)(epoch&0x7F))){InterlockedIncrement(&swallowed);r=1;}}
+  else{InterlockedIncrement(&seen_foreign);if(flags&inj)InterlockedIncrement(&fl_foreign);int first=!InterlockedExchange(&taken,1);InterlockedIncrement(&epoch);if(hold&&first)spin_us(hold);}
   LONGLONG u=now();LONG x=InterlockedIncrement(&hn)-1;if(x<600){hl[x].tag=(DWORD)ex;hl[x].own=ISOWN(ex);hl[x].sw=r;hl[x].in=t;hl[x].out=u;}t=u-t;if(t>hookmax)hookmax=t;return r;}
 static LRESULT CALLBACK kh(int n,WPARAM w,LPARAM l){KBDLLHOOKSTRUCT*k=(void*)l;if(stall)Sleep(stall);if(n==HC_ACTION&&judge(k->dwExtraInfo,k->flags,LLKHF_INJECTED))return 1;return CallNextHookEx(0,n,w,l);}
 static LRESULT CALLBACK mh(int n,WPARAM w,LPARAM l){MSLLHOOKSTRUCT*k=(void*)l;if(n==HC_ACTION&&judge(k->dwExtraInfo,k->flags,LLMHF_INJECTED))return 1;return CallNextHookEx(0,n,w,l);}
@@ -136,6 +136,7 @@ static void t3(){int ok;reset();if(!front()){verdict("T3_clicks",-1,"no foregrou
     if(!retry)verdict("T3e_unknown_without_retry_lands_once",!c&&S->clicks==1,"late effect");else verdict("T3e_control_retry_duplicates",S->clicks==2,"shows why UNKNOWN must not be retried");}}
 static void t3f(){front();S->hang=8000;waitv(&S->hanging,1,500);clk();Sleep(6500);int h8=IsHungAppWindow(HW(S->main_));waitv(&S->hanging,0,4000);Sleep(200);printf("{\"id\":\"T3f\",\"IsHungAppWindow_at_6.5s_of_8s_stall\":%d}\n",h8);}
 static int nf,nd,nz;static int begin_drag(){int f=front();if(!f){nf++;return 0;}reset();S->drops=S->cancels=0;S->stray=0;S->lastret=0;POINT a=mid(S->src),b=mid(S->dst);mv(a.x,a.y,G(0));Sleep(30);btn(0,G(0));if(!waitv(&S->dragging,1,500)){nd++;return 0;}for(int i=1;i<=12;i++){mv(a.x+(b.x-a.x)*i/12,a.y,G(0));Sleep(10);}Sleep(40);if(!S->dragging)nz++;return f&&S->dragging;}
+static int inmove(){GUITHREADINFO g={sizeof g};GetGUIThreadInfo(GetWindowThreadProcessId(HW(S->main_),0),&g);return (g.flags&GUI_INMOVESIZE)!=0;}
 static void t4(int N){const char*nm[]={"esc_verify_release","release_first_then_esc","committed_no_esc","stall2s_esc_only","stall2s_esc_then_release_at_once","focus_lost_esc_unchecked"};
   for(int m=0;m<6;m++){int est=0,drops=0,canc=0,unk=0,late=0,wrong=0,stray=0,capa=0,fl=0;
     for(int k=0;k<N;k++){if(!begin_drag()){btn(1,G(1));Sleep(100);continue;}
@@ -156,10 +157,14 @@ static void t4(int N){const char*nm[]={"esc_verify_release","release_first_then_
     if(m==3)verdict("T4d_stall_gives_UNKNOWN_not_CANCELLED",est<N*9/10?-1:unk==est&&!wrong,"");}
   printf("{\"id\":\"T4\",\"why_not_established\":{\"no_foreground\":%d,\"drag_never_started\":%d,\"drag_ended_early\":%d,\"last_hresult\":\"0x%08lx\"}}\n",nf,nd,nz,(unsigned long)S->lastret);
   /* window move loop */
-  for(int esc=0;esc<2;esc++){int same=0,wn=0,nostart=0,maxoff=0;for(int k=0;k<N;k++){if(!front())continue;reset();RECT r0,r2;GetWindowRect(HW(S->main_),&r0);mv(r0.left+300,r0.top+12,G(0));Sleep(20);btn(0,G(0));Sleep(20);for(int i=1;i<=12;i++){mv(r0.left+300+i*5,r0.top+12,G(0));Sleep(10);}Sleep(60);{GUITHREADINFO g={sizeof g};GetGUIThreadInfo(GetWindowThreadProcessId(HW(S->main_),0),&g);if(!(g.flags&GUI_INMOVESIZE))nostart++;}
-      if(esc){key(VK_ESCAPE,0,G(1));key(VK_ESCAPE,1,G(1));Sleep(100);}btn(1,G(1));Sleep(100);GetWindowRect(HW(S->main_),&r2);wn++;same+=r2.left==r0.left;if(abs(r2.left-r0.left)>maxoff)maxoff=abs(r2.left-r0.left);if(r2.left!=r0.left){SetWindowPos(HW(S->main_),0,r0.left,r0.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);Sleep(30);}}
-    printf("{\"id\":\"T4w\",\"case\":\"window_move_%s\",\"n\":%d,\"ended_at_origin\":%d,\"not_in_move_loop_when_stopped\":%d,\"largest_offset_px\":%d}\n",esc?"esc_then_release":"release_only",wn,same,nostart,maxoff);
-    if(esc)verdict("T4w_esc_restores_window_position",wn<N*9/10?-1:same==wn,"");else verdict("T4w_control_release_moves_window",wn<N*9/10?-1:same==0,"");}}
+  for(int esc=0;esc<2;esc++){int M=esc?100:30,wn=0,same=0,notyet=0,naive=0,naive_wrong=0,strict=0,strict_wrong=0,unk=0;
+    for(int k=0;k<M;k++){if(!front())continue;reset();RECT r0,r1,r2;GetWindowRect(HW(S->main_),&r0);mv(r0.left+300,r0.top+12,G(0));Sleep(20);btn(0,G(0));Sleep(20);for(int i=1;i<=12;i++){mv(r0.left+300+i*5,r0.top+12,G(0));Sleep(10);}Sleep(60);
+      int began=inmove();notyet+=!began;int nv=0,sv=0;
+      if(esc){key(VK_ESCAPE,0,G(1));key(VK_ESCAPE,1,G(1));Sleep(100);GetWindowRect(HW(S->main_),&r1);nv=!inmove()&&r1.left==r0.left;sv=nv&&began;}
+      btn(1,G(1));Sleep(150);GetWindowRect(HW(S->main_),&r2);wn++;int home=r2.left==r0.left;same+=home;naive+=nv;naive_wrong+=nv&&!home;strict+=sv;strict_wrong+=sv&&!home;unk+=esc&&!sv;
+      if(!home){SetWindowPos(HW(S->main_),0,r0.left,r0.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);Sleep(30);}}
+    printf("{\"id\":\"T4w\",\"case\":\"window_move_%s\",\"n\":%d,\"ended_at_origin\":%d,\"move_had_not_begun_when_stopped\":%d,\"end_state_check_only\":{\"said_cancelled\":%d,\"wrong\":%d},\"begin_and_end_check\":{\"said_cancelled\":%d,\"wrong\":%d,\"said_unknown\":%d}}\n",esc?"esc_then_release":"release_only",wn,same,notyet,naive,naive_wrong,strict,strict_wrong,unk);
+    if(esc)verdict("T4w_begin_and_end_check_never_wrongly_says_cancelled",wn<M*9/10?-1:strict_wrong==0,"a window that has not started moving yet can look cancelled");else verdict("T4w_control_release_moves_window",wn<M*9/10?-1:same==0,"");}}
 static void t5(int N){for(int m=0;m<2;m++){static double iv[4000],dev[4000];int n=0;HANDLE t=CreateWaitableTimerExA(0,0,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);front();reset();gate=0;
     for(int k=0;k<N;k++){LONGLONG t0=now(),prev=0;for(int i=0;i<12;i++){if(m==1&&i){LARGE_INTEGER d;LONGLONG left=t0+F.QuadPart*i/100-now();if(left>0){d.QuadPart=-(left*10000000/F.QuadPart);if(!d.QuadPart)d.QuadPart=-1;SetWaitableTimer(t,&d,0,0,0,0);WaitForSingleObject(t,INFINITE);}}else if(i)Sleep(10);
         mv(150+i*50,430,G(0));LONGLONG q=now();if(i){iv[n]=ms(q-prev);dev[n]=iv[n]>10?iv[n]-10:10-iv[n];n++;}prev=q;}Sleep(20);}
