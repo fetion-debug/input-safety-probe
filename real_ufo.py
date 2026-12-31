@@ -43,12 +43,19 @@ try:
     out(case="R1 button covered by another window",reported_success=ok,of=N,real_clicks=get("clicks")); put("cover",3); until(lambda:get("cover")==0)
     win32gui.EnableWindow(hw("btn"),False); put("clicks",0); s,e=run(click()); time.sleep(.3); out(case="R2 disabled button (control)",status=s,real_clicks=get("clicks"),error=e[0]); win32gui.EnableWindow(hw("btn"),True); time.sleep(.6)
     put("clicks",0); s,e=run(click("Cancel")); time.sleep(.3); out(case="R3 asked for 'Cancel', id points to 'go'",status=s,real_clicks=get("clicks"),error=e[0]); time.sleep(.6)
-    # R4: another window is in front of the clicked point and the target refuses focus
-    w,h=win.rectangle().width(),win.rectangle().height(); r=win.rectangle(); x,y=(450-r.left)/w,(420-r.top)/h
-    put("fclicks",0); win32gui.EnableWindow(hw("main_"),False); put("fcmd",4); until(lambda:get("fcmd")==0); time.sleep(.4); infront=win32gui.GetForegroundWindow()==hw("fwin")
-    s,e=run(cmd("click_on_coordinates",x=x,y=y)); time.sleep(.4)
-    out(case="R4 coordinate click while someone else's window is in front",other_window_was_in_front=infront,status=s,clicks_landed_in_other_window=get("fclicks"),error=e[0])
-    win32gui.EnableWindow(hw("main_"),True); put("fcmd",5); until(lambda:get("fcmd")==0); time.sleep(.6)
+    # R4: someone is working in another window. Does a UFO action take the foreground away from them?
+    w,h=win.rectangle().width(),win.rectangle().height(); r=win.rectangle(); x,y=(130-r.left)/w,(420-r.top)/h
+    for name,c in (("coordinate click",lambda:cmd("click_on_coordinates",x=x,y=y)),("control click",click)):
+        est=taken=0; stat=[]
+        for _ in range(N):
+            put("fcmd",4); until(lambda:get("fcmd")==0); time.sleep(.65)
+            if win32gui.GetForegroundWindow()!=hw("fwin"): continue
+            est+=1; s,e=run(c()); time.sleep(.15); stat+=s; taken+=win32gui.GetForegroundWindow()==hw("main_")
+        out(case="R4 "+name+" while the user is in another window",established=est,foreground_taken_from_user=taken,reported={k:stat.count(k) for k in set(stat)})
+    # R4b: the target is frozen, so it cannot take the focus; the click point is covered by the user's window
+    x2,y2=(450-r.left)/w,(420-r.top)/h; put("fcmd",4); until(lambda:get("fcmd")==0); time.sleep(.6); put("fclicks",0); put("hang",6000); until(lambda:get("hanging")==1); infront=win32gui.GetForegroundWindow()==hw("fwin")
+    t=time.time(); s,e=run(cmd("click_on_coordinates",x=x2,y=y2)); dt=time.time()-t; time.sleep(.4); out(case="R4b coordinate click, target frozen, user's window over the point",established=infront,status=s,clicks_landed_in_users_window=get("fclicks"),seconds=round(dt,1),error=e[0])
+    until(lambda:get("hanging")==0,10); time.sleep(.5); put("fcmd",5); until(lambda:get("fcmd")==0); win.set_focus(); time.sleep(.6)
     # R5: does a click wait while a second source is moving the mouse?
     d=[]; act=0
     for _ in range(N):
