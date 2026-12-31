@@ -1,0 +1,152 @@
+diff --git a/ufo/automator/ui_control/controller.py b/ufo/automator/ui_control/controller.py
+index 9391b9f..ebf950c 100644
+--- a/ufo/automator/ui_control/controller.py
++++ b/ufo/automator/ui_control/controller.py
+@@ -95,6 +95,23 @@ class ControlReceiver(ReceiverBasic):
+             result = message
+         return result
+ 
++    @staticmethod
++    def _raise_if_failed(result: Any) -> None:
++        """atomic_execution() reports errors as strings; turn them back into errors."""
++        if isinstance(result, str) and (
++            result.startswith("An error occurred")
++            or "doesn't have a method named" in result
++        ):
++            raise RuntimeError(result)
++
++    def _require_foreground(self) -> None:
++        """Refuse coordinate input unless the target window really is in front."""
++        import win32gui
++
++        target = win32gui.GetAncestor(self.application.handle, 2)  # GA_ROOT
++        if not target or win32gui.GetForegroundWindow() != target:
++            raise RuntimeError("Target window is not in the foreground; nothing was sent.")
++
+     def click_input(self, params: Dict[str, Union[str, bool]]) -> str:
+         """
+         Click the control element.
+@@ -105,9 +122,10 @@ class ControlReceiver(ReceiverBasic):
+         api_name = ufo_config.system.click_api
+ 
+         if api_name == "click":
+-            self.atomic_execution("click", params)
++            result = self.atomic_execution("click", params)
+         else:
+-            self.atomic_execution("click_input", params)
++            result = self.atomic_execution("click_input", params)
++        self._raise_if_failed(result)
+         return f"Click action has been executed, with parameters: {params}"
+ 
+     def click_on_coordinates(self, params: Dict[str, str]) -> str:
+@@ -130,6 +148,7 @@ class ControlReceiver(ReceiverBasic):
+         # print(f"Clicking on {tranformed_x}, {tranformed_y}")
+ 
+         self.application.set_focus()
++        self._require_foreground()
+ 
+         pyautogui.click(
+             tranformed_x, tranformed_y, button=button, clicks=2 if double else 1
+@@ -158,6 +177,7 @@ class ControlReceiver(ReceiverBasic):
+         key_hold = params.get("key_hold", None)
+ 
+         self.application.set_focus()
++        self._require_foreground()
+ 
+         if key_hold:
+             pyautogui.keyDown(key_hold)
+@@ -279,12 +299,11 @@ class ControlReceiver(ReceiverBasic):
+             except Exception as e:
+                 result = f"An error occurred: {e}"
+         if isinstance(result, str) and result.startswith("An error occurred"):
+-            try:
+-                if control_focus and self.control:
+-                    self.control.set_focus()
+-                pyautogui.write(keys, interval=ufo_config.system.input_text_inter_key_pause)
+-            except Exception as fallback_error:
+-                return f"An error occurred: {fallback_error}"
++            raise RuntimeError(
++                "Typing failed part-way; some keys may already have been applied. "
++                f"Read the field back before sending anything again. {result}"
++            )
++        self._raise_if_failed(result)
+         return keys
+ 
+     def key_press(self, params: Dict[str, str]) -> str:
+@@ -318,7 +337,7 @@ class ControlReceiver(ReceiverBasic):
+         """
+ 
+         if self.control is not None:
+-            self.atomic_execution("wheel_mouse_input", params)
++            self._raise_if_failed(self.atomic_execution("wheel_mouse_input", params))
+             return "The wheel mouse input action has been executed on the selected control."
+         else:
+             keyboard.send_keys("{VK_CONTROL up}")
+diff --git a/ufo/client/mcp/local_servers/ui_mcp_server.py b/ufo/client/mcp/local_servers/ui_mcp_server.py
+index 665a83e..ea8f3f8 100644
+--- a/ufo/client/mcp/local_servers/ui_mcp_server.py
++++ b/ufo/client/mcp/local_servers/ui_mcp_server.py
+@@ -310,6 +310,11 @@ def create_app_action_mcp_server(*args, **kwargs) -> FastMCP:
+         """
+ 
+         control_verified = _verify_id(id, name, ui_state.control_dict)
++        if not control_verified:
++            actual = ui_state.control_dict.get(id).element_info.name
++            raise ToolError(
++                f"Control {id} is named {actual!r}, not {name!r}; nothing was sent."
++            )
+ 
+         action = ActionCommandInfo(
+             function="click_input",
+@@ -453,6 +458,11 @@ def create_app_action_mcp_server(*args, **kwargs) -> FastMCP:
+         """
+ 
+         control_verified = _verify_id(id, name, ui_state.control_dict)
++        if not control_verified:
++            actual = ui_state.control_dict.get(id).element_info.name
++            raise ToolError(
++                f"Control {id} is named {actual!r}, not {name!r}; nothing was sent."
++            )
+ 
+         action = ActionCommandInfo(
+             function="set_edit_text",
+@@ -538,6 +548,11 @@ def create_app_action_mcp_server(*args, **kwargs) -> FastMCP:
+         Send mouse wheel input to scroll a control.
+         """
+         control_verified = _verify_id(id, name, ui_state.control_dict)
++        if not control_verified:
++            actual = ui_state.control_dict.get(id).element_info.name
++            raise ToolError(
++                f"Control {id} is named {actual!r}, not {name!r}; nothing was sent."
++            )
+ 
+         action = ActionCommandInfo(
+             function="wheel_mouse_input",
+@@ -573,6 +588,11 @@ def create_app_action_mcp_server(*args, **kwargs) -> FastMCP:
+         """
+ 
+         control_verified = _verify_id(id, name, ui_state.control_dict)
++        if not control_verified:
++            actual = ui_state.control_dict.get(id).element_info.name
++            raise ToolError(
++                f"Control {id} is named {actual!r}, not {name!r}; nothing was sent."
++            )
+ 
+         action = ActionCommandInfo(
+             function="texts", target=TargetInfo(id=id, name=name, kind="control")
+diff --git a/ufo/module/dispatcher.py b/ufo/module/dispatcher.py
+index d71861e..413ba6d 100644
+--- a/ufo/module/dispatcher.py
++++ b/ufo/module/dispatcher.py
+@@ -52,7 +52,10 @@ class BasicCommandDispatcher(ABC):
+ 
+         result_list = []
+         for command in commands:
+-            error_msg = f"Error occurred while executing command {command}: {error}, please retry or execute a different command."
++            if isinstance(error, asyncio.TimeoutError):
++                error_msg = f"Outcome UNKNOWN for command {command}: no result in time. It may still take effect. Do not resend; read the application state first."
++            else:
++                error_msg = f"Error occurred while executing command {command}: {error}. Read the application state before trying anything else."
+             result = Result(
+                 status=ResultStatus.FAILURE,
+                 error=error_msg,

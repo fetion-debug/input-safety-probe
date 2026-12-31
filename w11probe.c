@@ -11,7 +11,7 @@
 #endif
 typedef struct { UINT msg; DWORD wp; DWORD extra; LONGLONG q; } Rec;
 typedef struct {
-  volatile LONG ready,fready,clicks,drops,cancels,dragging,drags,hang,hanging,quit,cover,lostfg,stray,fcmd,fdelay,fvk,nlog; volatile LONG lastret;
+  volatile LONG ready,fready,clicks,drops,cancels,dragging,drags,hang,hanging,quit,cover,lostfg,stray,fcmd,fdelay,fvk,nlog; volatile LONG lastret,fclicks;
   LONGLONG main_,btn,src,dst,fwin; Rec log[40000]; } Sh;
 static Sh*S; static LARGE_INTEGER F;
 static LONGLONG now(){LARGE_INTEGER q;QueryPerformanceCounter(&q);return q.QuadPart;}
@@ -67,7 +67,7 @@ static int target(){OleInitialize(0);cls("wm",mainp,COLOR_WINDOW);cls("ws",srcp,
   RECT r;GetWindowRect(b,&r);HWND c=CreateWindowExA(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,"wd","",WS_POPUP,r.left-5,r.top-5,170,80,0,0,0,0);SetPropA(h,"c",c);
   RegisterDragDrop(d,(IDropTarget*)&gt);S->main_=(LONG_PTR)h;S->btn=(LONG_PTR)b;S->src=(LONG_PTR)s;S->dst=(LONG_PTR)d;SetTimer(h,1,10,0);SetForegroundWindow(h);SetFocus(h);S->ready=1;pump();return 0;}
 /* ---------------- foreign role: a second input source, never tagged ---------------- */
-static LRESULT CALLBACK fp(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_KEYDOWN&&w==VK_ESCAPE)InterlockedIncrement(&S->stray);return DefWindowProcA(h,m,w,l);}
+static LRESULT CALLBACK fp(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_KEYDOWN&&w==VK_ESCAPE)InterlockedIncrement(&S->stray);if(m==WM_LBUTTONDOWN)InterlockedIncrement(&S->fclicks);return DefWindowProcA(h,m,w,l);}
 static void steal(HWND f){HWND g=GetForegroundWindow();DWORD a=GetCurrentThreadId(),b=g?GetWindowThreadProcessId(g,0):0;if(b&&b!=a)AttachThreadInput(a,b,1);SetForegroundWindow(f);if(b&&b!=a)AttachThreadInput(a,b,0);}
 static DWORD WINAPI fth(void*x){for(;!S->quit;){LONG c=S->fcmd;if(!c){Sleep(0);continue;}
    if(c==1){spin_us(S->fdelay);key((WORD)S->fvk,0,0);key((WORD)S->fvk,1,0);}
@@ -77,7 +77,7 @@ static DWORD WINAPI fth(void*x){for(;!S->quit;){LONG c=S->fcmd;if(!c){Sleep(0);c
    if(c==6){for(int i=0;i<S->fdelay;i++){INPUT k={0};k.type=INPUT_MOUSE;k.mi.dx=(i&1)?1:-1;k.mi.dwFlags=MOUSEEVENTF_MOVE;SendInput(1,&k,sizeof k);Sleep(8);}}
    if(c==7){HWND f=HW(S->fwin);steal(f);spin_us(S->fdelay);steal(HW(S->main_));}
    InterlockedExchange(&S->fcmd,0);}return 0;}
-static int foreign(){SystemParametersInfoA(SPI_SETFOREGROUNDLOCKTIMEOUT,0,0,0);cls("wf",fp,COLOR_INFOBK);HWND h=CreateWindowA("wf","someone else's window",WS_OVERLAPPEDWINDOW,300,480,300,200,0,0,0,0);S->fwin=(LONG_PTR)h;CreateThread(0,0,fth,0,0,0);S->fready=1;
+static int foreign(){SystemParametersInfoA(SPI_SETFOREGROUNDLOCKTIMEOUT,0,0,0);cls("wf",fp,COLOR_INFOBK);HWND h=CreateWindowA("wf","someone else's window",WS_OVERLAPPEDWINDOW,300,300,300,200,0,0,0,0);S->fwin=(LONG_PTR)h;CreateThread(0,0,fth,0,0,0);S->fready=1;
   MSG m;SetTimer(h,1,50,0);while(!S->quit&&GetMessageA(&m,0,0,0)>0){TranslateMessage(&m);DispatchMessageA(&m);}return 0;}
 static void fdo(int c,int d,int vk){S->fdelay=d;S->fvk=vk;InterlockedExchange(&S->fcmd,c);} static void fwait(){while(S->fcmd)Sleep(1);}
 /* ---------------- controller: hook + gate ---------------- */
@@ -93,8 +93,8 @@ static LRESULT CALLBACK mh(int n,WPARAM w,LPARAM l){MSLLHOOKSTRUCT*k=(void*)l;if
 static DWORD WINAPI hth(void*x){SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_TIME_CRITICAL);HHOOK a=SetWindowsHookExA(WH_KEYBOARD_LL,kh,GetModuleHandle(0),0),b=SetWindowsHookExA(WH_MOUSE_LL,mh,GetModuleHandle(0),0);HWINEVENTHOOK we_=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,0,we,0,0,WINEVENT_OUTOFCONTEXT);hookthr=GetCurrentThreadId();hooks=(a&&b&&we_)?1:-1;pump();UnhookWindowsHookEx(a);UnhookWindowsHookEx(b);UnhookWinEvent(we_);hooks=0;return 0;}
 static void reset(){Sleep(30);hn=0;epoch=0;taken=0;swallowed=seen_own=seen_foreign=fl_own=fl_foreign=seen_any=0;}
 static int front(){HWND h=HW(S->main_);RECT r;
-  for(int i=0;i<12&&GetForegroundWindow()!=h;i++){SetWindowPos(h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
-    if(i<4){key(VK_F15,0,TAG(1,0,0));key(VK_F15,1,TAG(1,0,0));SetForegroundWindow(h);}
+  for(int i=0;i<12&&GetForegroundWindow()!=h;i++){char c[64]="";GetClassNameA(GetForegroundWindow(),c,64);if(!strcmp(c,"Windows.UI.Core.CoreWindow")){key(VK_ESCAPE,0,TAG(1,0,0));key(VK_ESCAPE,1,TAG(1,0,0));Sleep(300);}SetWindowPos(h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
+    if(i<4){key(VK_F15,0,TAG(1,0,0));key(VK_F15,1,TAG(1,0,0));steal(h);}
     else{GetWindowRect(h,&r);mv(r.left+300,r.top+12,TAG(1,0,0));POINT p={r.left+300,r.top+12};if(GetAncestor(WindowFromPoint(p),GA_ROOT)==h){btn(0,TAG(1,0,0));btn(1,TAG(1,0,0));}}
     Sleep(40);}
   AllowSetForegroundWindow(ASFW_ANY);Sleep(20);return GetForegroundWindow()==h;}

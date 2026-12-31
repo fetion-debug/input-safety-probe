@@ -32,3 +32,44 @@ jobs:
         with:
           name: result-${{ matrix.os }}
           path: result.jsonl
+  ufo:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -B build
+          cmake --build build --config Release
+      - name: Fetch pinned UFO
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git init -q ufo_a; Push-Location ufo_a
+          git remote add origin https://github.com/microsoft/UFO.git
+          git fetch -q --depth 1 origin e2a03126241c696fdaf9a669a271ca3fca6d9916
+          git checkout -q FETCH_HEAD; git log -1 --format=%H; Pop-Location
+          Copy-Item ufo_a ufo_b -Recurse
+          Push-Location ufo_b; git apply --stat --apply ../ufo-v3.0.10-minimal-fix.patch; if ($LASTEXITCODE) { exit 1 }; Pop-Location
+      - name: Dependencies
+        shell: pwsh
+        run: |
+          Get-Content ufo_a/requirements.txt | Where-Object { $_ -notmatch 'torch|faiss|sentence|gradio|transformers' } | Set-Content req.txt
+          python -m pip install -q -r req.txt
+          python -m pip list | Select-String 'pywinauto|pyautogui|fastmcp|pywin32|comtypes'
+      - name: Compare
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build -Recurse -Filter w11probe.exe | Select-Object -First 1
+          $p = 0
+          foreach ($v in @(@('ufo_a','v3.0.10'), @('ufo_b','v3.0.10+patch'))) { python real_ufo.py $v[0] $v[1] $exe.FullName 2>&1 | Tee-Object -Append ufo.txt; if ($LASTEXITCODE) { $p = 1 } }
+          exit $p
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-ufo
+          path: ufo.txt
