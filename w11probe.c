@@ -68,28 +68,30 @@ static int target(){OleInitialize(0);cls("wm",mainp,COLOR_WINDOW);cls("ws",srcp,
   RegisterDragDrop(d,(IDropTarget*)&gt);S->main_=(LONG_PTR)h;S->btn=(LONG_PTR)b;S->src=(LONG_PTR)s;S->dst=(LONG_PTR)d;SetTimer(h,1,10,0);SetForegroundWindow(h);SetFocus(h);S->ready=1;pump();return 0;}
 /* ---------------- foreign role: a second input source, never tagged ---------------- */
 static LRESULT CALLBACK fp(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_KEYDOWN&&w==VK_ESCAPE)InterlockedIncrement(&S->stray);return DefWindowProcA(h,m,w,l);}
+static void steal(HWND f){HWND g=GetForegroundWindow();DWORD a=GetCurrentThreadId(),b=g?GetWindowThreadProcessId(g,0):0;if(b&&b!=a)AttachThreadInput(a,b,1);SetForegroundWindow(f);if(b&&b!=a)AttachThreadInput(a,b,0);}
 static DWORD WINAPI fth(void*x){for(;!S->quit;){LONG c=S->fcmd;if(!c){Sleep(0);continue;}
    if(c==1){spin_us(S->fdelay);key((WORD)S->fvk,0,0);key((WORD)S->fvk,1,0);}
    if(c==2){key((WORD)S->fvk,0,0);} if(c==3){key((WORD)S->fvk,1,0);}
-   if(c==4){HWND f=HW(S->fwin);ShowWindow(f,SW_SHOW);SetForegroundWindow(f);BringWindowToTop(f);}
+   if(c==4){HWND f=HW(S->fwin);ShowWindow(f,SW_SHOWNOACTIVATE);steal(f);}
    if(c==5){ShowWindow(HW(S->fwin),SW_HIDE);}
    if(c==6){for(int i=0;i<S->fdelay;i++){INPUT k={0};k.type=INPUT_MOUSE;k.mi.dx=(i&1)?1:-1;k.mi.dwFlags=MOUSEEVENTF_MOVE;SendInput(1,&k,sizeof k);Sleep(8);}}
-   if(c==7){HWND f=HW(S->fwin);SetForegroundWindow(f);spin_us(S->fdelay);SetForegroundWindow(HW(S->main_));}
+   if(c==7){HWND f=HW(S->fwin);steal(f);spin_us(S->fdelay);steal(HW(S->main_));}
    InterlockedExchange(&S->fcmd,0);}return 0;}
-static int foreign(){cls("wf",fp,COLOR_INFOBK);HWND h=CreateWindowA("wf","someone else's window",WS_OVERLAPPEDWINDOW,300,480,300,200,0,0,0,0);S->fwin=(LONG_PTR)h;CreateThread(0,0,fth,0,0,0);S->fready=1;
+static int foreign(){SystemParametersInfoA(SPI_SETFOREGROUNDLOCKTIMEOUT,0,0,0);cls("wf",fp,COLOR_INFOBK);HWND h=CreateWindowA("wf","someone else's window",WS_OVERLAPPEDWINDOW,300,480,300,200,0,0,0,0);S->fwin=(LONG_PTR)h;CreateThread(0,0,fth,0,0,0);S->fready=1;
   MSG m;SetTimer(h,1,50,0);while(!S->quit&&GetMessageA(&m,0,0,0)>0){TranslateMessage(&m);DispatchMessageA(&m);}return 0;}
 static void fdo(int c,int d,int vk){S->fdelay=d;S->fvk=vk;InterlockedExchange(&S->fcmd,c);} static void fwait(){while(S->fcmd)Sleep(1);}
 /* ---------------- controller: hook + gate ---------------- */
 static volatile LONG epoch,taken,gate=1,swallowed,seen_own,seen_foreign,fl_own,fl_foreign,tagok,hooks,seen_any; static volatile LONGLONG hookmax; static volatile LONG stall,fgev; static DWORD hookthr;
 static void CALLBACK we(HWINEVENTHOOK h,DWORD e,HWND w,LONG o,LONG c,DWORD t,DWORD m){if(w!=HW(S->main_))InterlockedIncrement(&fgev);}
+typedef struct{DWORD tag;int own,sw;LONGLONG in,out;}HL;static HL hl[600];static volatile LONG hn;
 static int judge(ULONG_PTR ex,DWORD flags,DWORD inj){LONGLONG t=now();InterlockedIncrement(&seen_any);int r=0;
   if(ISOWN(ex)){InterlockedIncrement(&seen_own);if(flags&inj)InterlockedIncrement(&fl_own);if(!CLS(ex)&&gate&&EP(ex)!=(DWORD)(epoch&0x7F)){InterlockedIncrement(&swallowed);r=1;}}
   else{InterlockedIncrement(&seen_foreign);if(flags&inj)InterlockedIncrement(&fl_foreign);InterlockedIncrement(&epoch);taken=1;}
-  t=now()-t;if(t>hookmax)hookmax=t;return r;}
+  LONGLONG u=now();LONG x=InterlockedIncrement(&hn)-1;if(x<600){hl[x].tag=(DWORD)ex;hl[x].own=ISOWN(ex);hl[x].sw=r;hl[x].in=t;hl[x].out=u;}t=u-t;if(t>hookmax)hookmax=t;return r;}
 static LRESULT CALLBACK kh(int n,WPARAM w,LPARAM l){KBDLLHOOKSTRUCT*k=(void*)l;if(stall)Sleep(stall);if(n==HC_ACTION&&judge(k->dwExtraInfo,k->flags,LLKHF_INJECTED))return 1;return CallNextHookEx(0,n,w,l);}
 static LRESULT CALLBACK mh(int n,WPARAM w,LPARAM l){MSLLHOOKSTRUCT*k=(void*)l;if(n==HC_ACTION&&judge(k->dwExtraInfo,k->flags,LLMHF_INJECTED))return 1;return CallNextHookEx(0,n,w,l);}
 static DWORD WINAPI hth(void*x){SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_TIME_CRITICAL);HHOOK a=SetWindowsHookExA(WH_KEYBOARD_LL,kh,GetModuleHandle(0),0),b=SetWindowsHookExA(WH_MOUSE_LL,mh,GetModuleHandle(0),0);HWINEVENTHOOK we_=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,0,we,0,0,WINEVENT_OUTOFCONTEXT);hookthr=GetCurrentThreadId();hooks=(a&&b&&we_)?1:-1;pump();UnhookWindowsHookEx(a);UnhookWindowsHookEx(b);UnhookWinEvent(we_);hooks=0;return 0;}
-static void reset(){Sleep(30);epoch=0;taken=0;swallowed=seen_own=seen_foreign=fl_own=fl_foreign=seen_any=0;}
+static void reset(){Sleep(30);hn=0;epoch=0;taken=0;swallowed=seen_own=seen_foreign=fl_own=fl_foreign=seen_any=0;}
 static int front(){HWND h=HW(S->main_);RECT r;
   for(int i=0;i<12&&GetForegroundWindow()!=h;i++){SetWindowPos(h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
     if(i<4){key(VK_F15,0,TAG(1,0,0));key(VK_F15,1,TAG(1,0,0));SetForegroundWindow(h);}
@@ -111,12 +113,16 @@ static void t1(){reset();gate=0;for(int i=0;i<20;i++){key(VK_F13,0,G(0));key(VK_
   verdict("T1_own_tag_survives_and_foreign_is_told_apart",o==40&&seen_foreign==2,"attribution must use the tag; the injected flag alone cannot separate the two");
   reset();LONG n0=S->nlog;key(VK_F13,0,G(0));Sleep(80);LONG n=S->nlog;int t=n>n0&&ISOWN(S->log[n-1].extra);key(VK_F13,1,G(0));printf("{\"id\":\"T1c\",\"tag_visible_to_receiving_window\":%d}\n",t);
   reset();POINT p;GetCursorPos(&p);SetCursorPos(p.x+7,p.y+7);Sleep(80);printf("{\"id\":\"T1b\",\"SetCursorPos_events_seen_by_LL_hook\":%ld,\"flagged_injected\":%ld}\n",seen_any,fl_foreign);gate=1;}
-static void t2(int N){for(int arm=0;arm<2;arm++){int viol=0,trials=0,races=0,lost=0,maxv=0;gate=arm;srand(7);
+static void t2(int N0,int N1){int shown=0;for(int arm=0;arm<2;arm++){int N=arm?N1:N0;int appr=0,unseen=0,after=0;int viol=0,trials=0,races=0,lost=0,maxv=0;gate=arm;srand(7);
     for(int k=0;k<N;k++){if(!front()){lost++;if(lost>5&&!trials)break;continue;}reset();LONG n0=S->nlog;fdo(1,rand()%12000,VK_F24);
       for(int i=0;i<60&&!taken;i++){DWORD tg=G(0);spin_us(200);key(VK_F13,0,tg);key(VK_F13,1,tg);}
       fwait();key(VK_F13,1,G(1));/* a swallowed key-up must not leave F13 down */Sleep(25);LONG n=S->nlog;int f=-1,v=0;for(LONG j=n0;j<n;j++){if(S->log[j].wp==VK_F24&&f<0)f=j;else if(f>=0&&ISOWN(S->log[j].extra)&&!CLS(S->log[j].extra))v++;}
-      if(f<0){lost++;continue;}trials++;if(v)viol++;if(v>maxv)maxv=v;if(swallowed)races++;S->nlog=0;}
-    printf("{\"id\":\"T2\",\"gate\":%d,\"trials\":%d,\"discarded\":%d,\"trials_with_own_event_after_takeover\":%d,\"max_late_events\":%d,\"trials_where_gate_swallowed_something\":%d}\n",arm,trials,lost,viol,maxv,races);
+      if(f<0){lost++;continue;}trials++;if(v&&arm){DWORD tg=0;LONGLONG tq=0,fq=S->log[f].q;for(LONG j=f+1;j<n;j++)if(ISOWN(S->log[j].extra)&&!CLS(S->log[j].extra)){tg=S->log[j].extra;tq=S->log[j].q;break;}
+        int ho=-1,hf=-1;for(int j=0;j<hn&&j<600;j++){if(hl[j].own&&hl[j].tag==tg&&ho<0)ho=j;if(!hl[j].own&&hf<0)hf=j;}
+        if(ho<0)unseen++;else if(ho<hf)appr++;else after++;
+        if(shown++<12)printf("{\"id\":\"T2_trace\",\"trial\":%d,\"own_seen_by_hook\":%s,\"hook_order\":\"%s\",\"own_hook_entry_minus_foreign_hook_entry_ms\":%.3f,\"own_arrival_minus_foreign_arrival_ms\":%.3f,\"swallowed_flag\":%d}\n",k,ho<0?"false":"true",ho<0?"-":ho<hf?"own first":"foreign first",(ho>=0&&hf>=0)?ms(hl[ho].in-hl[hf].in):0.0,ms(tq-fq),ho>=0?hl[ho].sw:-1);}
+      if(v)viol++;if(v>maxv)maxv=v;if(swallowed)races++;S->nlog=0;}
+    printf("{\"id\":\"T2\",\"gate\":%d,\"trials\":%d,\"discarded\":%d,\"trials_with_own_event_after_takeover\":%d,\"max_late_events\":%d,\"trials_where_gate_swallowed_something\":%d,\"late_ones\":{\"passed_hook_before_takeover\":%d,\"passed_hook_after_takeover\":%d,\"never_seen_by_hook\":%d}}\n",arm,trials,lost,viol,maxv,races,appr,after,unseen);
     if(arm)verdict("T2_zero_own_ordinary_events_after_takeover",trials<N*9/10?-1:viol==0,"order judged in the target window's own queue");
     else verdict("T2_control_race_really_happens_without_gate",trials<N*9/10?-1:viol>0,"if FAIL the gated arm has no power");}gate=1;}
 static void t3(){int ok;reset();if(!front()){verdict("T3_clicks",-1,"no foreground");return;}S->clicks=0;clk();ok=waitv(&S->clicks,1,500);verdict("T3a_normal_click_confirmed",ok,"counter +1");
@@ -149,8 +155,10 @@ static void t4(int N){const char*nm[]={"esc_verify_release","release_first_then_
     if(m==3)verdict("T4d_stall_gives_UNKNOWN_not_CANCELLED",est<N*9/10?-1:unk==est&&!wrong,"");}
   printf("{\"id\":\"T4\",\"why_not_established\":{\"no_foreground\":%d,\"drag_never_started\":%d,\"drag_ended_early\":%d,\"last_hresult\":\"0x%08lx\"}}\n",nf,nd,nz,(unsigned long)S->lastret);
   /* window move loop */
-  int back=0,moved=0;int wn=0;for(int k=0;k<N;k++){if(!front())continue;wn++;reset();RECT r0,r1,r2;GetWindowRect(HW(S->main_),&r0);mv(r0.left+300,r0.top+12,G(0));Sleep(20);btn(0,G(0));for(int i=1;i<=12;i++){mv(r0.left+300+i*5,r0.top+12,G(0));Sleep(10);}Sleep(60);GetWindowRect(HW(S->main_),&r1);key(VK_ESCAPE,0,G(1));key(VK_ESCAPE,1,G(1));Sleep(100);btn(1,G(1));Sleep(80);GetWindowRect(HW(S->main_),&r2);moved+=r1.left!=r0.left;back+=r2.left==r0.left;if(r2.left!=r0.left)SetWindowPos(HW(S->main_),0,r0.left,r0.top,0,0,SWP_NOSIZE|SWP_NOZORDER);}
-  printf("{\"id\":\"T4w\",\"case\":\"window_move_esc\",\"n\":%d,\"window_had_moved\":%d,\"back_at_origin_after_esc\":%d}\n",wn,moved,back);}
+  for(int esc=0;esc<2;esc++){int same=0,wn=0;for(int k=0;k<N;k++){if(!front())continue;reset();RECT r0,r2;GetWindowRect(HW(S->main_),&r0);mv(r0.left+300,r0.top+12,G(0));Sleep(20);btn(0,G(0));Sleep(20);for(int i=1;i<=12;i++){mv(r0.left+300+i*5,r0.top+12,G(0));Sleep(10);}Sleep(60);
+      if(esc){key(VK_ESCAPE,0,G(1));key(VK_ESCAPE,1,G(1));Sleep(100);}btn(1,G(1));Sleep(100);GetWindowRect(HW(S->main_),&r2);wn++;same+=r2.left==r0.left;if(r2.left!=r0.left){SetWindowPos(HW(S->main_),0,r0.left,r0.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);Sleep(30);}}
+    printf("{\"id\":\"T4w\",\"case\":\"window_move_%s\",\"n\":%d,\"ended_at_origin\":%d}\n",esc?"esc_then_release":"release_only",wn,same);
+    if(esc)verdict("T4w_esc_restores_window_position",wn<N*9/10?-1:same==wn,"");else verdict("T4w_control_release_moves_window",wn<N*9/10?-1:same==0,"");}}
 static void t5(int N){for(int m=0;m<2;m++){static double iv[4000],dev[4000];int n=0;HANDLE t=CreateWaitableTimerExA(0,0,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);front();reset();gate=0;
     for(int k=0;k<N;k++){LONGLONG t0=now(),prev=0;for(int i=0;i<12;i++){if(m==1&&i){LARGE_INTEGER d;LONGLONG left=t0+F.QuadPart*i/100-now();if(left>0){d.QuadPart=-(left*10000000/F.QuadPart);if(!d.QuadPart)d.QuadPart=-1;SetWaitableTimer(t,&d,0,0,0,0);WaitForSingleObject(t,INFINITE);}}else if(i)Sleep(10);
         mv(150+i*50,430,G(0));LONGLONG q=now();if(i){iv[n]=ms(q-prev);dev[n]=iv[n]>10?iv[n]-10:10-iv[n];n++;}prev=q;}Sleep(20);}
@@ -172,16 +180,17 @@ static void t9(){front();reset();gate=0;stall=2000;int noack=0;double mx=0;for(i
   stall=0;Sleep(3000);reset();for(int i=0;i<10;i++){key(VK_F13,i&1,G(0));}Sleep(100);LONG seen=seen_own;
   printf("{\"id\":\"T9\",\"events_sent_while_hook_stalled\":15,\"without_ack_on_return\":%d,\"longest_SendInput_ms\":%.0f,\"after_recovery_sent\":10,\"after_recovery_seen_by_hook\":%ld,\"hook_silently_removed\":%s}\n",noack,mx,seen,seen==0?"true":"false");
   verdict("T9_missing_ack_exposes_a_dead_or_late_hook",noack>0,"stop when one's own event is not echoed by the hook");
-  front();reset();gate=1;epoch=5;LONG n0=S->nlog;for(int i=0;i<10;i++){key(VK_F13,0,TAG(0,1,i));key(VK_F13,1,TAG(1,5,i));}Sleep(100);LONG okh=S->nlog-n0;
+  int fo=front();reset();gate=1;epoch=5;LONG n0=S->nlog;for(int i=0;i<10;i++){key(VK_F13,0,TAG(0,1,i));key(VK_F13,1,TAG(1,5,i));}Sleep(100);LONG okh=S->nlog-n0;
   stall=1000;n0=S->nlog;for(int i=0;i<5;i++){key(VK_F13,0,TAG(0,1,i));key(VK_F13,1,TAG(1,5,i));}stall=0;Sleep(2500);LONG late=S->nlog-n0;
   printf("{\"id\":\"T9b\",\"stale_events_sent\":10,\"reached_target_with_healthy_hook\":%ld,\"stale_events_sent_with_late_hook\":5,\"reached_target_with_late_hook\":%ld}\n",okh,late);
-  verdict("T9b_late_hook_lets_stale_events_through",okh==0&&late>0,"PASS confirms the weakness: the hook must not be the only safeguard");
+  verdict("T9b_late_hook_lets_stale_events_through",!fo?-1:okh==0&&late>0,"PASS confirms the weakness: the hook must not be the only safeguard");
   PostThreadMessageA(hookthr,WM_QUIT,0,0);for(int i=0;i<400&&hooks;i++)Sleep(5);CreateThread(0,0,hth,0,0,0);for(int i=0;i<400&&!hooks;i++)Sleep(5);key(VK_F13,1,G(1));gate=1;}
 int main(int c,char**v){sh_open();if(c>1&&!strcmp(v[1],"target"))return target();if(c>1&&!strcmp(v[1],"foreign"))return foreign();
-  int N2=c>1?atoi(v[1]):300,N4=c>2?atoi(v[2]):30;memset(S,0,sizeof *S);char me[MAX_PATH],cl[MAX_PATH+20];GetModuleFileNameA(0,me,MAX_PATH);STARTUPINFOA si={sizeof si};PROCESS_INFORMATION p1,p2;
+  int N2=c>1?atoi(v[1]):300,N4=c>2?atoi(v[2]):30,N3=c>3?atoi(v[3]):N2;memset(S,0,sizeof *S);char me[MAX_PATH],cl[MAX_PATH+20];GetModuleFileNameA(0,me,MAX_PATH);STARTUPINFOA si={sizeof si};PROCESS_INFORMATION p1,p2;
   sprintf(cl,"\"%s\" target",me);CreateProcessA(0,cl,0,0,0,0,0,0,&si,&p1);sprintf(cl,"\"%s\" foreign",me);CreateProcessA(0,cl,0,0,0,0,0,0,&si,&p2);if(!waitv(&S->ready,1,15000)||!waitv(&S->fready,1,15000)){puts("{\"fatal\":\"windows not ready\"}");return 3;}
   CreateThread(0,0,hth,0,0,0);while(!hooks)Sleep(5);Sleep(300);
   OSVERSIONINFOW o={sizeof o};HMODULE nt=GetModuleHandleA("ntdll");((LONG(WINAPI*)(void*))GetProcAddress(nt,"RtlGetVersion"))(&o);const char*(*wv)(void)=(void*)GetProcAddress(nt,"wine_get_version");
   printf("{\"env\":{\"windows\":\"%lu.%lu.%lu\",\"wine\":\"%s\",\"screen\":\"%dx%d\",\"hooks\":%ld,\"foreground_ok\":%d,\"remote_session\":%d}}\n",o.dwMajorVersion,o.dwMinorVersion,o.dwBuildNumber,wv?wv():"no",GetSystemMetrics(0),GetSystemMetrics(1),hooks,front(),GetSystemMetrics(SM_REMOTESESSION));
+  SystemParametersInfoA(SPI_SETFOREGROUNDLOCKTIMEOUT,0,0,0);
   if(!front()){who("foreground",GetForegroundWindow());POINT p=mid(S->btn);who("window_over_button",GetAncestor(WindowFromPoint(p),GA_ROOT));}
-  t1();t2(N2);t3();t4(N4);t5(15);t67();t8(60);t9();t3f();printf("{\"summary\":{\"pass\":%d,\"fail\":%d,\"not_established\":%d,\"slowest_hook_ms\":%.3f}}\n",pass,fail,nest,ms(hookmax));S->quit=1;WaitForSingleObject(p1.hProcess,2000);WaitForSingleObject(p2.hProcess,2000);TerminateProcess(p1.hProcess,0);TerminateProcess(p2.hProcess,0);return fail?1:nest?2:0;}
+  t1();t2(N2,N3);t3();t4(N4);t5(15);t67();t8(60);t9();t3f();printf("{\"summary\":{\"pass\":%d,\"fail\":%d,\"not_established\":%d,\"slowest_hook_ms\":%.3f}}\n",pass,fail,nest,ms(hookmax));S->quit=1;WaitForSingleObject(p1.hProcess,2000);WaitForSingleObject(p2.hProcess,2000);TerminateProcess(p1.hProcess,0);TerminateProcess(p2.hProcess,0);return fail?1:nest?2:0;}

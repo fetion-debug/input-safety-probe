@@ -22,7 +22,10 @@ jobs:
         run: |
           $exe = Get-ChildItem build -Recurse -Filter w11probe.exe | Select-Object -First 1
           Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List
-          & $exe.FullName 300 30 | Tee-Object -FilePath result.jsonl
+          # The Windows 11 image opens a full-screen account set-up page that hides every other window.
+          Get-Process WWAHost -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          & $exe.FullName 300 30 3000 | Tee-Object -FilePath result.jsonl
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
