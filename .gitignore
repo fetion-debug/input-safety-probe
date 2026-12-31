@@ -1,3 +1,4 @@
 build/
 *.exe
 result*.jsonl
+__pycache__/

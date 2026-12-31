@@ -45,13 +45,20 @@ try:
     put("clicks",0); s,e=run(click("Cancel")); time.sleep(.3); out(case="R3 asked for 'Cancel', id points to 'go'",status=s,real_clicks=get("clicks"),error=e[0]); time.sleep(.6)
     # R4: someone is working in another window. Does a UFO action take the foreground away from them?
     w,h=win.rectangle().width(),win.rectangle().height(); r=win.rectangle(); x,y=(130-r.left)/w,(420-r.top)/h
-    for name,c in (("coordinate click",lambda:cmd("click_on_coordinates",x=x,y=y)),("control click",click)):
-        est=taken=0; stat=[]
+    import ctypes
+    u=ctypes.windll.user32
+    def lock(v=None):
+        if v is not None: u.SystemParametersInfoW(0x2001,0,ctypes.c_void_p(v),0)
+        g=ctypes.c_uint(0); u.SystemParametersInfoW(0x2000,0,ctypes.byref(g),0); return g.value
+    for want in (200000,0):
+      win.set_focus(); time.sleep(.2); put("fvk",0x7D); put("fdelay",0)
+      for name,c in (("coordinate click",lambda:cmd("click_on_coordinates",x=x,y=y)),("control click",click)):
+        est=taken=0; stat=[]; seen=set()
         for _ in range(N):
-            put("fcmd",4); until(lambda:get("fcmd")==0); time.sleep(.65)
+            put("fcmd",4); until(lambda:get("fcmd")==0); time.sleep(.3); seen.add(lock(want)); put("fdelay",0); put("fvk",0x7D); put("fcmd",1); until(lambda:get("fcmd")==0); time.sleep(.65)
             if win32gui.GetForegroundWindow()!=hw("fwin"): continue
             est+=1; s,e=run(c()); time.sleep(.15); stat+=s; taken+=win32gui.GetForegroundWindow()==hw("main_")
-        out(case="R4 "+name+" while the user is in another window",established=est,foreground_taken_from_user=taken,reported={k:stat.count(k) for k in set(stat)})
+        out(case="R4 "+name+" just after the user typed in another window",foreground_lock_ms=sorted(seen),established=est,foreground_taken_from_user=taken,reported={k:stat.count(k) for k in set(stat)})
     # R4b: the target is frozen, so it cannot take the focus; the click point is covered by the user's window
     x2,y2=(450-r.left)/w,(420-r.top)/h; put("fcmd",4); until(lambda:get("fcmd")==0); time.sleep(.6); put("fclicks",0); put("hang",6000); until(lambda:get("hanging")==1); infront=win32gui.GetForegroundWindow()==hw("fwin")
     t=time.time(); s,e=run(cmd("click_on_coordinates",x=x2,y=y2)); dt=time.time()-t; time.sleep(.4); out(case="R4b coordinate click, target frozen, user's window over the point",established=infront,status=s,clicks_landed_in_users_window=get("fclicks"),seconds=round(dt,1),error=e[0])
