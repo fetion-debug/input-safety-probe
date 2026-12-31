@@ -1,0 +1,31 @@
+name: input-safety-probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -B build
+          cmake --build build --config Release
+      - name: Probe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build -Recurse -Filter w11probe.exe | Select-Object -First 1
+          Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List
+          & $exe.FullName 300 30 | Tee-Object -FilePath result.jsonl
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.os }}
+          path: result.jsonl
